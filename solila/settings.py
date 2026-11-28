@@ -246,3 +246,8 @@ GOOGLE_API_KEY = os.environ.get("GOOGLE_API_KEY")
 DEFAULT_AUTO_FIELD = 'django.db.models.AutoField'
 
 IMPORT_EXPORT_EXPORT_PERMISSION_CODE = 'view'
+
+# The hosting platform sets this flag only for the staging app.
+if os.environ.get('JUNTAGRICO_STAGING') == '1':
+    ALLOWED_HOSTS.append('solila-staging.juntagrico.science')
+    EMAIL_BACKEND = 'django.core.mail.backends.dummy.EmailBackend'

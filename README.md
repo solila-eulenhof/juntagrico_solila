@@ -83,6 +83,19 @@ Run the local regression tests against an isolated in-memory database:
 JUNTAGRICO_DATABASE_ENGINE=django.db.backends.sqlite3 JUNTAGRICO_DATABASE_NAME=:memory: uv run manage.py test solila
 ```
 
+# Hosted staging app
+
+The hosting platform sets `JUNTAGRICO_STAGING=1` for staging. In that mode, the app
+accepts `solila-staging.juntagrico.science` and discards outgoing email using Django's
+dummy email backend, even if SMTP credentials are configured. Without that flag,
+the production hostname and email settings are unchanged.
+
+The hosting platform supplies the staging database connection separately; this flag
+does not select or copy a database. Once access to the staging overview is available,
+confirm its generated hostname matches the one above, select the Git branch to test,
+and Redeploy the staging app with this configuration included. See the
+[hosting staging guide](https://juntagrico.org/staging-apps-im-juntagrico-hosting/).
+
 # Heroku
 
 you have to login to a heroku bash and setup the db and create the admin user as desbribed in the UNIX section
