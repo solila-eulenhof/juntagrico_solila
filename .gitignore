@@ -10,3 +10,4 @@ ssl/*
 .venv/*
 pg-db/*
 solila-dump
+/media/

@@ -11,19 +11,22 @@ Install [uv](https://docs.astral.sh/uv/), then create the pinned Python 3.11 env
 uv sync
 ```
 
-The application uses PostgreSQL by default. A disposable local instance can be started with Docker:
+The application uses PostgreSQL by default. Use PostgreSQL 18 locally to match the hosted database:
 
 ```shell
 docker run --name solila-db \
   -e POSTGRES_USER=solila \
   -e POSTGRES_PASSWORD=solila \
   -e POSTGRES_DB=juntagrico \
-  -p 5432:5432 \
-  -v solila-db-pg15:/var/lib/postgresql/data \
-  -d postgres:15
+  -p 127.0.0.1:5432:5432 \
+  -v solila-db-pg18:/var/lib/postgresql \
+  -d postgres:18
 ```
 
 On subsequent starts, use `docker start solila-db`. See [notes.md](notes.md) if you need to restore an existing database dump.
+
+PostgreSQL 18 uses a version-specific data directory inside `/var/lib/postgresql`.
+Use a new volume when changing major versions; migrate data using a database dump and restore.
 
 Initialize Django and create a local administrator:
 
@@ -48,6 +51,37 @@ uv run manage.py runserver
 ```
 
 The environment is managed by `pyproject.toml` and `uv.lock`; use `uv add <package>` when adding a dependency.
+
+The PDF list links serve files generated ahead of time. After restoring only a database, generate
+these files locally; the command below leaves pending depot changes untouched:
+
+```shell
+uv run manage.py generate_depot_list --force --no-future
+```
+
+# Juntagrico 1.7 upgrade
+
+Before migrating the main database, back it up and restore the backup into a separate test database.
+Apply and test the migrations there first:
+
+```shell
+JUNTAGRICO_DATABASE_NAME=juntagrico_restore_check uv run manage.py migrate --plan
+JUNTAGRICO_DATABASE_NAME=juntagrico_restore_check uv run manage.py migrate
+```
+
+Review both depot descriptions and their linked location descriptions before deploying: these are
+visible during signup in 1.7. Private contact and access information belongs in the depot's
+`access_information` field.
+
+The customized signup templates extend the packaged templates of the same name and override text
+blocks, keeping Juntagrico's forms and share requirements. The vocabulary context processor in
+`solila/settings.py` is required. Import/export extras retain Excel, OpenDocument, and YAML support.
+
+Run the local regression tests against an isolated in-memory database:
+
+```shell
+JUNTAGRICO_DATABASE_ENGINE=django.db.backends.sqlite3 JUNTAGRICO_DATABASE_NAME=:memory: uv run manage.py test solila
+```
 
 # Heroku
 

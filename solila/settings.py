@@ -65,6 +65,7 @@ TEMPLATES = [
                 'django.template.context_processors.tz',
                 'django.template.context_processors.request',
                 'django.contrib.messages.context_processors.messages',
+                'juntagrico.context_processors.vocabulary',
             ],
             'loaders': [
                 'django.template.loaders.filesystem.Loader',
@@ -114,8 +115,8 @@ EMAIL_USE_TLS = os.environ.get('JUNTAGRICO_EMAIL_TLS', 'True') == 'True'
 EMAIL_USE_SSL = os.environ.get('JUNTAGRICO_EMAIL_SSL', 'False') == 'True'
 
 FROM_FILTER = {
-    'filter_expression': os.environ.get('JUNTAGRICO_EMAIL_USER'),
-    'replacement_from': os.environ.get('JUNTAGRICO_EMAIL_USER')
+    'filter_expression': EMAIL_HOST_USER or '.*',
+    'replacement_from': EMAIL_HOST_USER or '',
 }
 
 SESSION_SERIALIZER = 'django.contrib.sessions.serializers.PickleSerializer'
