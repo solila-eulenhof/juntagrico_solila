@@ -80,8 +80,52 @@ blocks, keeping Juntagrico's forms and share requirements. The vocabulary contex
 Run the local regression tests against an isolated in-memory database:
 
 ```shell
-JUNTAGRICO_DATABASE_ENGINE=django.db.backends.sqlite3 JUNTAGRICO_DATABASE_NAME=:memory: uv run manage.py test solila
+JUNTAGRICO_DATABASE_ENGINE=django.db.backends.sqlite3 uv run --no-sync manage.py test solila --settings=solila.settings_test
 ```
+
+# Upgrade regression checks
+
+Run the same suite against local PostgreSQL 18 before and after upgrading:
+
+```shell
+uv run --no-sync manage.py test solila --settings=solila.settings_test
+```
+
+The test settings create a disposable database named `test_solila_upgrade`, capture
+email in memory, and use temporary media and internal-file storage. They do not
+select either application database. Django removes the test database afterwards.
+The tests use synthetic records and cover full regular/trial signup, co-members,
+confirmation/login, share ordering, email filtering and staging configuration,
+private depot information, coordinator access, job times, PDF generation/downloads,
+and spreadsheet exports. The original template and export-format tests also run.
+
+The unconfirmed-login test records 1.7's behavior explicitly; 2.0's confirmation
+prompt needs a changed expectation. Upstream fixture/form/mail APIs may also need
+adapters during the upgrade, while the business assertions should be retained.
+The timezone test intentionally inherits `USE_TZ`, so a changed Django default
+cannot silently change the tested behavior.
+
+Capture the restored database separately, with output outside the repository:
+
+```shell
+JUNTAGRICO_DATABASE_NAME=juntagrico_upgrade_20 JUNTAGRICO_STAGING=1 \
+  uv run --no-sync manage.py upgrade_baseline --output /path/outside/repository/before.json
+
+# Use a new output filename when repeating or comparing after migration.
+JUNTAGRICO_DATABASE_NAME=juntagrico_upgrade_20 JUNTAGRICO_STAGING=1 \
+  uv run --no-sync manage.py upgrade_baseline --output /path/outside/repository/after.json \
+  --compare /path/outside/repository/before.json
+```
+
+This command only accepts the local `juntagrico_upgrade_20` PostgreSQL database,
+uses a repeatable-read, read-only transaction, and refuses to overwrite evidence.
+Snapshots contain personal-field fingerprints, subscription configuration,
+coordinator mappings, user/group permission grants, and every job's local and UTC
+time. Files are created with private permissions. Product/category/bundle mappings
+are normalized for the 1.7-to-2.0 transition; permission comparison checks the
+documented new grants as well as preserved grants. A difference produces a failing
+exit status and must be reviewed, including any intended rich-text/timezone change.
+The 2.0 audit path must be verified against the actual migrated copy in step 6.
 
 # Hosted staging app
 
