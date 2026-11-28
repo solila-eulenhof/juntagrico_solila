@@ -11,3 +11,4 @@ ssl/*
 pg-db/*
 solila-dump
 /media/
+/internal_files/

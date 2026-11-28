@@ -1,6 +1,8 @@
 # Django settings for solila project.
 import os
 
+from juntagrico import defaults
+
 # Build paths inside the project like this: os.path.join(BASE_DIR, ...)
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -19,13 +21,15 @@ INSTALLED_APPS = [
     'django.contrib.sites',
     'django.contrib.messages',
     'django.contrib.staticfiles',
-    'django.contrib.admin',
+    'juntagrico.apps.JuntagricoAdminConfig',
     'solila',
     'juntagrico',
-    'fontawesomefree',
     'import_export',
     'impersonate',
     'crispy_forms',
+    'crispy_bootstrap4',
+    'django_select2',
+    'djrichtextfield',
     'adminsortable2',
     'polymorphic',
 ]
@@ -80,15 +84,17 @@ WSGI_APPLICATION = 'solila.wsgi.application'
 
 LANGUAGE_CODE = 'de'
 
+DJRICHTEXTFIELD_CONFIG = defaults.richtextfield_config(LANGUAGE_CODE)
+
+# Preserve existing job times; convert to Europe/Zurich in a separate step.
+USE_TZ = False
+TIME_ZONE = 'America/Chicago'
+
 SITE_ID = 1
 
 # If you set this to False, Django will make some optimizations so as not
 # to load the internationalization machinery.
 USE_I18N = True
-
-# If you set this to False, Django will not format dates, numbers and
-# calendars according to the current locale.
-USE_L10N = True
 
 DATE_INPUT_FORMATS = ['%d.%m.%Y', ]
 
@@ -107,6 +113,7 @@ MIDDLEWARE = [
     'django.contrib.sites.middleware.CurrentSiteMiddleware'
 ]
 
+EMAIL_BACKEND = 'juntagrico.backends.email.EmailBackend'
 EMAIL_HOST = os.environ.get('JUNTAGRICO_EMAIL_HOST')
 EMAIL_HOST_USER = os.environ.get('JUNTAGRICO_EMAIL_USER')
 EMAIL_HOST_PASSWORD = os.environ.get('JUNTAGRICO_EMAIL_PASSWORD')
@@ -119,7 +126,6 @@ FROM_FILTER = {
     'replacement_from': EMAIL_HOST_USER or '',
 }
 
-SESSION_SERIALIZER = 'django.contrib.sessions.serializers.PickleSerializer'
 STORAGES = {
     "default": {
         "BACKEND": "django.core.files.storage.FileSystemStorage",
@@ -214,7 +220,6 @@ ORGANISATION_WEBSITE = {
 }
 BUSINESS_REGULATIONS = ""
 BYLAWS = "https://solila.ch/wordpress/wp-content/uploads/2020/10/Statuten_SoliLa_Genossenschaft.pdf"
-MAIL_TEMPLATE = "mails/email.html"
 STYLES = {'static': ['css/solila.css']}
 FAVICON = "/static/juntagrico/img/favicono.ico"
 FAQ_DOC = ""
@@ -225,8 +230,10 @@ ENABLE_SHARES = True
 BASE_FEE = ""
 CURRENCY = "CHF"
 ASSIGNMENT_UNIT = "ENTITY"
-PROMOTED_JOB_TYPES = []
-PROMOTED_JOBS_AMOUNT = 2
+JOBS_FRONTPAGE = {
+    'promoted_types': [],
+    'promoted_count': 2,
+}
 DEPOT_LIST_GENERATION_DAYS = [1, 2, 3, 4, 5, 6, 7]
 BILLING = False
 BUSINESS_YEAR_START = {"day": 1, "month": 1}

@@ -14,12 +14,15 @@ Including another URLconf
 """
 
 from django.conf.urls import include
-from django.urls import re_path
+from django.urls import path, re_path
 from django.contrib import admin
 import juntagrico
+from solila.views import SelectSharesView
 
 urlpatterns = [
     re_path(r'^admin/', admin.site.urls),
+    # Keep the share-validation workaround ahead of the upstream route.
+    path('subscription/create/shares/', SelectSharesView.as_view(), name='cs-shares'),
     re_path(r'^', include('juntagrico.urls')),
     # re_path(r'^$', juntagrico.views.home),
     re_path(r'^impersonate/', include('impersonate.urls')),

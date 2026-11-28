@@ -1,25 +1,27 @@
 """Behavioral upgrade checks, using synthetic records and isolated test settings.
 
-Keep business assertions when upstream APIs change. The fixture construction,
-share field names, mail transport adapter, and unconfirmed-login expectation are
-the 1.7-specific parts to revisit during the 2.0 implementation.
+Keep the 1.7 business assertions while using 2.0 bundles, coordinator records,
+JSON signup sessions, private PDF storage, and email backend filtering.
 """
 
 from copy import deepcopy
 from datetime import date, datetime
 from io import BytesIO, StringIO
+from importlib import import_module
 import json
 import os
 import re
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 
 from django.apps import apps
 from django.conf import settings
-from django.contrib.auth.models import Permission
+from django.contrib.auth.models import Group, Permission
+from django.db import connection
 from django.core import mail
-from django.core.files.storage import default_storage
+from django.core.files.storage import storages
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.template.loader import render_to_string
@@ -28,23 +30,46 @@ from django.urls import reverse
 from juntagrico.mailer import EmailSender
 from openpyxl import load_workbook
 from pypdf import PdfReader
+from juntagrico.util.pdf import internal_storage
 
 from solila.management.commands.upgrade_baseline import validate_target
+from solila.forms import ShareOrderForm
 from solila.upgrade_baseline import capture_baseline, compare_baselines
 
 
 (ActivityArea, Depot, JobType, Location, MailTemplate, Member, RecuringJob,
  Subscription, SubscriptionMembership, SubscriptionPart, SubscriptionProduct,
- SubscriptionSize, SubscriptionType, Tour) = (
+ SubscriptionBundle, SubscriptionType, Tour, SubscriptionCategory, ProductSize,
+ AreaCoordinator, DepotCoordinator) = (
     apps.get_model("juntagrico", name) for name in (
         "ActivityArea", "Depot", "JobType", "Location", "MailTemplate", "Member", "RecuringJob",
         "Subscription", "SubscriptionMembership", "SubscriptionPart", "SubscriptionProduct",
-        "SubscriptionSize", "SubscriptionType", "Tour",
+        "SubscriptionBundle", "SubscriptionType", "Tour", "SubscriptionCategory", "ProductSize",
+        "AreaCoordinator", "DepotCoordinator",
     )
 )
 
 
 class UpgradeFixtures:
+    @classmethod
+    def make_depot(cls, name, coordinator, **kwargs):
+        depot = Depot.objects.create(name=name, weekday=2, location=cls.location, **kwargs)
+        DepotCoordinator.objects.create(
+            depot=depot, member=coordinator, can_modify_depot=False,
+            can_view_member=False, can_contact_member=False,
+        )
+        return depot
+
+    @staticmethod
+    def make_area(name, coordinator):
+        area = ActivityArea.objects.create(name=name)
+        AreaCoordinator.objects.create(
+            area=area, member=coordinator, can_modify_area=False, can_view_member=False,
+            can_contact_member=False, can_remove_member=False, can_modify_jobs=False,
+            can_modify_assignments=False,
+        )
+        return area
+
     @staticmethod
     def make_member(name, **kwargs):
         return Member.objects.create(
@@ -66,30 +91,31 @@ class UpgradeFixtures:
             addr_location="Möhlin", description="Public location instructions",
             latitude="47.56", longitude="7.85",
         )
-        cls.depot = Depot.objects.create(
-            name="Test depot", contact=cls.coordinator, weekday=2, location=cls.location,
+        cls.depot = cls.make_depot(
+            "Test depot", cls.coordinator,
             description="Public depot instructions", access_information="PRIVATE ACCESS 0042",
             tour=Tour.objects.create(name="Test tour"),
         )
-        cls.area = ActivityArea.objects.create(name="Test garden", coordinator=cls.coordinator)
+        cls.area = cls.make_area("Test garden", cls.coordinator)
         cls.area.members.add(cls.insider)
         cls.product = SubscriptionProduct.objects.create(name="Test vegetables")
-        cls.size = SubscriptionSize.objects.create(
-            product=cls.product, name="Small basket", long_name="Small basket", units=1,
+        cls.category = SubscriptionCategory.objects.create(name="Test vegetables")
+        cls.bundle = SubscriptionBundle.objects.create(
+            category=cls.category, long_name="Small basket",
         )
+        cls.bundle.product_sizes.add(ProductSize.objects.create(product=cls.product, name="Small basket", units=1))
         cls.standard = SubscriptionType.objects.create(
-            size=cls.size, name="Regular season", shares=1, price="750.00", required_assignments=16,
+            bundle=cls.bundle, name="Regular season", shares=1, price="750.00", required_assignments=16,
         )
         cls.trial = SubscriptionType.objects.create(
-            size=cls.size, name="Probemonat", shares=0, price="63.00",
+            bundle=cls.bundle, name="Probemonat", shares=0, price="63.00",
             required_assignments=0, trial=True, trial_days=28,
         )
-        hidden_size = SubscriptionSize.objects.create(
-            product=cls.product, name="Hidden basket", long_name="Hidden basket", units=2,
-            visible=False, depot_list=False,
+        hidden_bundle = SubscriptionBundle.objects.create(
+            category=None, long_name="Hidden basket",
         )
         cls.hidden_type = SubscriptionType.objects.create(
-            size=hidden_size, name="Hidden offer", shares=1, price="100.00", required_assignments=0,
+            bundle=hidden_bundle, name="Hidden offer", shares=1, price="100.00", required_assignments=0,
         )
         cls.subscription = Subscription.objects.create(
             depot=cls.depot, start_date=date.today(),
@@ -122,6 +148,7 @@ class UpgradeFixtures:
 class SignupFlowTests(UpgradeFixtures, TestCase):
     def setUp(self):
         self.client = Client(enforce_csrf_checks=True)
+        self.assertEqual(settings.SESSION_SERIALIZER, "django.contrib.sessions.serializers.JSONSerializer")
 
     @staticmethod
     def member_data(email, first_name="Signup"):
@@ -139,7 +166,7 @@ class SignupFlowTests(UpgradeFixtures, TestCase):
     def redirects_to(self, response, route):
         self.assertRedirects(response, reverse(route), fetch_redirect_response=False)
 
-    def reach_share_selection(self, subtype, co_member=False):
+    def reach_share_selection(self, subtype, co_member=False, extra_type=None, select_extra=True):
         self.assertEqual(self.client.get(reverse("signup")).status_code, 200)
         self.email = "signup@example.invalid"
         self.redirects_to(self.post("signup", self.member_data(self.email)), "cs-subscription")
@@ -149,7 +176,18 @@ class SignupFlowTests(UpgradeFixtures, TestCase):
         self.assertNotIn(f"amount[{self.hidden_type.pk}]", form.fields)
         data = {key: "0" for key in form.fields if key.startswith("amount[")}
         data[f"amount[{subtype.pk}]"] = "2" if co_member else "1"
-        self.redirects_to(self.post("cs-subscription", data), "cs-depot")
+        response = self.post("cs-subscription", data)
+        if extra_type is not None:
+            self.redirects_to(response, "cs-extras")
+            response = self.client.get(reverse("cs-extras"))
+            fields = response.context["form"].fields
+            self.assertIn(f"amount[{extra_type.pk}]", fields)
+            self.assertNotIn(f"amount[{subtype.pk}]", fields)
+            data = {key: "0" for key in fields if key.startswith("amount[")}
+            data[f"amount[{extra_type.pk}]"] = "1" if select_extra else "0"
+            data["no_selection"] = "" if select_extra else "on"
+            response = self.post("cs-extras", data)
+        self.redirects_to(response, "cs-depot")
         response = self.client.get(reverse("cs-depot"))
         self.assertContains(response, "Public depot instructions")
         self.assertNotContains(response, "PRIVATE ACCESS 0042")
@@ -164,11 +202,11 @@ class SignupFlowTests(UpgradeFixtures, TestCase):
         self.redirects_to(self.client.get(reverse("cs-co-members") + "?next"), "cs-shares")
         self.assertContains(self.client.get(reverse("cs-shares")), "Für einen Probemonat ist die Einzahlung")
 
-    def finish_signup(self, subtype, co_member=False):
-        self.reach_share_selection(subtype, co_member)
-        shares = {"shares_mainmember": "1"}
+    def finish_signup(self, subtype, co_member=False, extra_type=None, select_extra=True):
+        self.reach_share_selection(subtype, co_member, extra_type, select_extra)
+        shares = {"of_member": "1"}
         if co_member:
-            shares["comember@example.invalid"] = "1"
+            shares["of_co_member[0]"] = "1"
         self.redirects_to(self.post("cs-shares", shares), "cs-summary")
         self.assertEqual(self.client.get(reverse("cs-summary")).status_code, 200)
         response = self.post("cs-summary", {"comment": "Regression signup note"})
@@ -191,7 +229,7 @@ class SignupFlowTests(UpgradeFixtures, TestCase):
         self.assertIn("info@solila-eulenhof.ch", welcome.body)
         password = re.search(r"Passwort:\s*(\S+)", welcome.body).group(1)
         self.assertFalse(member.confirmed)
-        self.assertEqual(self.client.get(reverse("confirm", args=[member.get_hash()])).status_code, 302)
+        self.assertEqual(self.client.get(reverse("confirm", args=[member.get_hash()])).status_code, 200)
         member.refresh_from_db()
         self.assertTrue(member.confirmed)
         self.client.get(reverse("login"))
@@ -217,16 +255,35 @@ class SignupFlowTests(UpgradeFixtures, TestCase):
         # SoliLa's wording waives payment for a trial; it does not waive ordering
         # the global minimum share. Record the actual pre-upgrade behavior.
         self.reach_share_selection(self.trial)
-        for data in ({}, {"shares_mainmember": "0"}):
+        for data in ({}, {"of_member": ""}, {"of_member": "0"}, {"of_member": "-1"}, {"of_member": "invalid"}):
             with self.subTest(data=data):
                 self.assertEqual(self.post("cs-shares", data).status_code, 200)
                 self.assertFalse(Member.objects.filter(email=self.email).exists())
 
     def test_insufficient_combined_shares_cannot_complete_co_member_signup(self):
         self.reach_share_selection(self.standard, co_member=True)
-        response = self.post("cs-shares", {"shares_mainmember": "1", "comember@example.invalid": "0"})
+        response = self.post("cs-shares", {"of_member": "1", "of_co_member[0]": "0"})
         self.assertEqual(response.status_code, 200)
         self.assertFalse(Member.objects.filter(email=self.email).exists())
+
+    def test_missing_main_member_share_cannot_be_replaced_by_co_member_shares(self):
+        self.reach_share_selection(self.standard, co_member=True)
+        response = self.post("cs-shares", {"of_co_member[0]": "2"})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("of_member", response.context["form"].errors)
+        self.assertFalse(Member.objects.filter(email=self.email).exists())
+
+    def test_signup_can_select_optional_extra_subscription(self):
+        extra = SubscriptionType.objects.create(bundle=self.bundle, name="Eggs", price="20.00", shares=0,
+                                                required_assignments=0, is_extra=True)
+        _, subscription = self.finish_signup(self.standard, extra_type=extra)
+        self.assertEqual(subscription.parts.filter(type=extra).count(), 1)
+
+    def test_signup_can_decline_optional_extra_subscription(self):
+        extra = SubscriptionType.objects.create(bundle=self.bundle, name="Eggs", price="20.00", shares=0,
+                                                required_assignments=0, is_extra=True)
+        _, subscription = self.finish_signup(self.standard, extra_type=extra, select_extra=False)
+        self.assertFalse(subscription.parts.filter(type=extra).exists())
 
     def test_signup_rejects_duplicate_email_ignoring_case(self):
         self.client.get(reverse("signup"))
@@ -253,14 +310,16 @@ class LoginTests(UpgradeFixtures, TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertNotIn("_auth_user_id", self.client.session)
 
-    def test_unconfirmed_login_1_7_baseline(self):
-        # Intentional 2.0 change: replace this expectation with the confirmation
-        # prompt, while keeping the confirmed-user login test above.
+    def test_unconfirmed_login_requires_confirmation_and_sends_link(self):
+        # Intentional 2.0 change: deny login and issue a confirmation email.
         self.outsider.confirmed = False
         self.outsider.save()
         response = self.client.post(reverse("login"), {"username": self.outsider.email, "password": "test-password"})
-        self.assertRedirects(response, "/", fetch_redirect_response=False)
-        self.assertEqual(str(self.client.session["_auth_user_id"]), str(self.outsider.user_id))
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn("_auth_user_id", self.client.session)
+        self.assertContains(response, "Deine Mail-Adresse ist nicht bestätigt")
+        message = next(message for message in mail.outbox if self.outsider.email in message.to)
+        self.assertIn(self.outsider.get_hash(), message.body)
 
     def test_invalid_confirmation_token_does_not_confirm_member(self):
         self.outsider.confirmed = False
@@ -287,32 +346,32 @@ class DepotPrivacyAndAccessTests(UpgradeFixtures, TestCase):
         self.assertIn(reverse("login"), response.url)
 
     def test_area_coordinator_can_list_members_in_own_area(self):
-        self.grant(self.coordinator, "is_area_admin")
+        AreaCoordinator.objects.filter(area=self.area, member=self.coordinator).update(can_view_member=True)
         self.login_as(self.coordinator)
         self.assertEqual(self.client.get(reverse("manage-area-member", args=[self.area.pk])).status_code, 200)
 
     def test_ordinary_member_cannot_list_area_members(self):
         self.login_as(self.outsider)
-        self.assertEqual(self.client.get(reverse("manage-area-member", args=[self.area.pk])).status_code, 403)
+        self.assertEqual(self.client.get(reverse("manage-area-member", args=[self.area.pk])).status_code, 404)
 
     def test_area_coordinator_cannot_list_another_areas_members(self):
-        other = ActivityArea.objects.create(name="Other garden", coordinator=self.outsider)
-        self.grant(self.coordinator, "is_area_admin")
+        other = self.make_area("Other garden", self.outsider)
+        AreaCoordinator.objects.filter(area=self.area, member=self.coordinator).update(can_view_member=True)
         self.login_as(self.coordinator)
         self.assertIn(self.client.get(reverse("manage-area-member", args=[other.pk])).status_code, (403, 404))
 
     def test_depot_coordinator_can_list_own_subscriptions(self):
-        self.grant(self.coordinator, "is_depot_admin")
+        DepotCoordinator.objects.filter(depot=self.depot, member=self.coordinator).update(can_view_member=True)
         self.login_as(self.coordinator)
         self.assertEqual(self.client.get(reverse("manage-depot-subs", args=[self.depot.pk])).status_code, 200)
 
     def test_ordinary_member_cannot_list_depot_subscriptions(self):
         self.login_as(self.outsider)
-        self.assertEqual(self.client.get(reverse("manage-depot-subs", args=[self.depot.pk])).status_code, 403)
+        self.assertEqual(self.client.get(reverse("manage-depot-subs", args=[self.depot.pk])).status_code, 404)
 
     def test_depot_coordinator_cannot_list_another_depots_subscriptions(self):
-        other = Depot.objects.create(name="Other depot", contact=self.outsider, weekday=2, location=self.location)
-        self.grant(self.coordinator, "is_depot_admin")
+        other = self.make_depot("Other depot", self.outsider)
+        DepotCoordinator.objects.filter(depot=self.depot, member=self.coordinator).update(can_view_member=True)
         self.login_as(self.coordinator)
         self.assertIn(self.client.get(reverse("manage-depot-subs", args=[other.pk])).status_code, (403, 404))
 
@@ -334,8 +393,54 @@ class JobTimeTests(UpgradeFixtures, TestCase):
                 self.assertContains(response, "09:15")
 
 
+class ShareOrderFormTests(SimpleTestCase):
+    def test_existing_shares_allow_a_blank_additional_share_count(self):
+        form = ShareOrderForm(required=1, existing=1, data={"of_member": ""})
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertEqual(form.cleaned_data["of_member"], 0)
+
+
+class BulkEmailPermissionMigrationTests(UpgradeFixtures, TestCase):
+    @staticmethod
+    def run_transfer():
+        migration = import_module("solila.migrations.0001_preserve_bulk_email_permissions")
+        migration.preserve_bulk_email_permissions(apps, SimpleNamespace(connection=connection))
+
+    def bulk_permissions(self):
+        return Permission.objects.filter(content_type__app_label="juntagrico", codename__in=(
+            "can_email_all_with_share", "can_email_all_with_sub",
+        ))
+
+    def test_existing_direct_sender_keeps_both_bulk_mailing_rights(self):
+        self.grant(self.coordinator, "can_send_mails")
+        self.run_transfer()
+        self.assertEqual(self.coordinator.user.user_permissions.filter(pk__in=self.bulk_permissions()).count(), 2)
+        self.assertFalse(self.insider.user.user_permissions.filter(pk__in=self.bulk_permissions()).exists())
+
+    def test_existing_group_sender_keeps_rights_through_group(self):
+        group = Group.objects.create(name="Mailing team")
+        group.permissions.add(Permission.objects.get(content_type__app_label="juntagrico", codename="can_send_mails"))
+        self.outsider.user.groups.add(group)
+        self.run_transfer()
+        self.assertEqual(group.permissions.filter(pk__in=self.bulk_permissions()).count(), 2)
+        self.assertFalse(self.outsider.user.user_permissions.filter(pk__in=self.bulk_permissions()).exists())
+        self.assertTrue(self.outsider.user.has_perm("juntagrico.can_email_all_with_sub"))
+
+    def test_transfer_is_idempotent_and_keeps_existing_grants(self):
+        self.grant(self.coordinator, "can_send_mails", "can_email_all_with_share")
+        self.run_transfer()
+        self.run_transfer()
+        self.assertEqual(self.coordinator.user.user_permissions.filter(pk__in=self.bulk_permissions()).count(), 2)
+        self.assertTrue(self.coordinator.user.user_permissions.filter(codename="can_send_mails").exists())
+
+    def test_non_senders_receive_no_new_grants(self):
+        before = self.coordinator.user.user_permissions.through.objects.count()
+        self.run_transfer()
+        self.assertEqual(self.coordinator.user.user_permissions.through.objects.count(), before)
+
+
 class EmailBehaviorTests(SimpleTestCase):
-    @override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend", DEBUG=False)
+    @override_settings(EMAIL_BACKEND="juntagrico.backends.email.LocmemEmailBackend", DEBUG=False)
     def test_sender_filter_keeps_reply_address(self):
         with override_settings(FROM_FILTER={"filter_expression": r"^mailbox@example\.invalid$", "replacement_from": "mailbox@example.invalid"}):
             EmailSender.get_sender(subject="Sender check", body="Message", from_email="member@example.invalid", to=["recipient@example.invalid"]).send()
@@ -343,7 +448,7 @@ class EmailBehaviorTests(SimpleTestCase):
         self.assertEqual(message.from_email, "mailbox@example.invalid")
         self.assertEqual(message.reply_to, ["member@example.invalid"])
 
-    @override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend", DEBUG=True, WHITELIST_EMAILS=[r"^allowed@example\.invalid$"])
+    @override_settings(EMAIL_BACKEND="juntagrico.backends.email.LocmemEmailBackend", DEBUG=True, WHITELIST_EMAILS=[r"^allowed@example\.invalid$"])
     def test_debug_whitelist_filters_to_cc_and_bcc(self):
         EmailSender.get_sender(subject="Whitelist", body="Message", to=["allowed@example.invalid", "blocked@example.invalid"], cc=["blocked@example.invalid"], bcc=["allowed@example.invalid", "blocked@example.invalid"]).send()
         self.assertEqual(len(mail.outbox), 1)
@@ -351,7 +456,7 @@ class EmailBehaviorTests(SimpleTestCase):
         self.assertEqual(mail.outbox[0].cc, [])
         self.assertEqual(mail.outbox[0].bcc, ["allowed@example.invalid"])
 
-    @override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend", DEBUG=True, WHITELIST_EMAILS=[])
+    @override_settings(EMAIL_BACKEND="juntagrico.backends.email.LocmemEmailBackend", DEBUG=True, WHITELIST_EMAILS=[])
     def test_empty_debug_whitelist_sends_nothing(self):
         EmailSender.get_sender(subject="Blocked", body="Message", to=["blocked@example.invalid"]).send()
         self.assertEqual(mail.outbox, [])
@@ -400,18 +505,18 @@ class SavedEmailTemplateTests(UpgradeFixtures, TestCase):
 
     def test_fixed_saved_template_loads_for_administrator(self):
         self.login_as(self.admin)
-        self.assertContains(self.client.get(reverse("mail-template", args=[self.template.pk])), "Hallo SoliLa")
+        self.assertContains(self.client.get(reverse("email-template", args=[self.template.pk])), "Hallo SoliLa")
 
     def test_saved_template_is_not_available_to_ordinary_member(self):
         self.login_as(self.outsider)
-        self.assertEqual(self.client.get(reverse("mail-template", args=[self.template.pk])).status_code, 302)
+        self.assertEqual(self.client.get(reverse("email-template", args=[self.template.pk])).status_code, 302)
 
 
 class DepotPdfTests(UpgradeFixtures, TestCase):
     def test_generation_and_download_of_all_depot_pdfs(self):
         with TemporaryDirectory(prefix="solila-pdf-test-") as directory, override_settings(MEDIA_ROOT=directory):
             # --no-future must not apply a queued depot change during generation.
-            pending = Depot.objects.create(name="Pending depot", contact=self.coordinator, weekday=2, location=self.location)
+            pending = self.make_depot("Pending depot", self.coordinator)
             self.subscription.future_depot = pending
             self.subscription.save()
             call_command("generate_depot_list", force=True, no_future=True, stdout=StringIO())
@@ -419,36 +524,48 @@ class DepotPdfTests(UpgradeFixtures, TestCase):
             self.assertEqual(self.subscription.depot_id, self.depot.pk)
             self.assertEqual(self.subscription.future_depot_id, pending.pk)
             self.login_as(self.admin)
-            for route, filename in (
-                ("lists-depotlist", "depotlist.pdf"),
-                ("lists-depot-overview", "depot_overview.pdf"),
-                ("lists-depot-amountoverview", "amount_overview.pdf"),
-            ):
-                with self.subTest(route=route):
-                    self.assertTrue(default_storage.exists(filename))
-                    response = self.client.get(reverse(route))
+            for name in ("depotlist", "depot_overview", "amount_overview"):
+                filename = name + ".pdf"
+                with self.subTest(name=name):
+                    self.assertTrue(internal_storage.exists(filename))
+                    self.assertFalse(storages["default"].exists(filename))
+                    response = self.client.get(reverse("lists-download", args=[name]))
                     self.assertEqual(response.status_code, 200)
                     self.assertEqual(response["Content-Type"], "application/pdf")
                     reader = PdfReader(BytesIO(response.content))
                     self.assertGreater(len(reader.pages), 0)
                     text = "\n".join(page.extract_text() for page in reader.pages)
-                    self.assertIn("Test tour" if route == "lists-depot-amountoverview" else "Test depot", text)
+                    self.assertIn("Test tour" if name == "amount_overview" else "Test depot", text)
                     self.assertIn("Small basket", text)
-                    if route == "lists-depotlist":
+                    if name == "depotlist":
                         self.assertIn("Subscriber", text)
 
     def test_pdf_download_requires_list_permission(self):
         self.login_as(self.outsider)
-        for route in ("lists-depotlist", "lists-depot-overview", "lists-depot-amountoverview"):
-            with self.subTest(route=route):
-                self.assertEqual(self.client.get(reverse(route)).status_code, 302)
+        for name in ("depotlist", "depot_overview", "amount_overview"):
+            with self.subTest(name=name):
+                self.assertEqual(self.client.get(reverse("lists-download", args=[name])).status_code, 302)
 
 
 class MemberExportTests(UpgradeFixtures, TestCase):
     def test_administrator_can_download_real_member_workbook(self):
         self.login_as(self.admin)
-        response = self.client.get(reverse("export-members"))
+        url = reverse("admin:juntagrico_member_export")
+        response = self.client.get(url)
         self.assertEqual(response.status_code, 200)
+        form = response.context["form"]
+        xlsx_format = next(value for value, label in form.fields["format"].choices if str(label).lower() == "xlsx")
+        data = {name: "on" for name, field in form.fields.items()
+                if getattr(field, "is_selectable_field", False) and field.resource_index == 0}
+        data.update({"resource": "0", "format": xlsx_format,
+                     "export_start_date_year": str(date.today().year),
+                     "export_start_date_month": "1", "export_start_date_day": "1",
+                     "export_end_date_year": str(date.today().year),
+                     "export_end_date_month": "12", "export_end_date_day": "31"})
+        response = self.client.post(url, data)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Content-Type"], "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                         response.context["form"].errors if response.context else "Expected an XLSX download")
         workbook = load_workbook(BytesIO(response.content), read_only=True)
         try:
             values = [str(value) for row in workbook.active.iter_rows(values_only=True) for value in row]
@@ -459,7 +576,7 @@ class MemberExportTests(UpgradeFixtures, TestCase):
 
     def test_ordinary_member_cannot_download_member_workbook(self):
         self.login_as(self.outsider)
-        self.assertEqual(self.client.get(reverse("export-members")).status_code, 302)
+        self.assertEqual(self.client.get(reverse("admin:juntagrico_member_export")).status_code, 302)
 
 
 class UpgradeBaselineTests(UpgradeFixtures, TestCase):
@@ -483,8 +600,7 @@ class UpgradeBaselineTests(UpgradeFixtures, TestCase):
 
     def test_coordinator_change_is_detected(self):
         before = capture_baseline()
-        self.depot.contact = self.outsider
-        self.depot.save()
+        DepotCoordinator.objects.filter(depot=self.depot, member=self.coordinator).update(member=self.outsider)
         self.assertIn("coordinators", compare_baselines(before, capture_baseline()))
 
     def test_permission_change_is_detected(self):
@@ -495,6 +611,7 @@ class UpgradeBaselineTests(UpgradeFixtures, TestCase):
     def test_missing_documented_2_0_bulk_mail_grants_are_detected(self):
         self.grant(self.coordinator, "can_send_mails")
         before = capture_baseline()
+        before["environment"]["juntagrico"] = "1.7.10"
         after = deepcopy(before)
         after["environment"]["juntagrico"] = "2.0.14"
         self.assertIn(f"permissions.users.{self.coordinator.user_id}", compare_baselines(before, after))
@@ -502,6 +619,7 @@ class UpgradeBaselineTests(UpgradeFixtures, TestCase):
     def test_documented_2_0_bulk_mail_grants_satisfy_permission_comparison(self):
         self.grant(self.coordinator, "can_send_mails")
         before = capture_baseline()
+        before["environment"]["juntagrico"] = "1.7.10"
         after = deepcopy(before)
         after["environment"]["juntagrico"] = "2.0.14"
         row = next(row for row in after["permissions"]["users"] if row["id"] == self.coordinator.user_id)

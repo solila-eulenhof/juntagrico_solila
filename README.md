@@ -83,6 +83,25 @@ Run the local regression tests against an isolated in-memory database:
 JUNTAGRICO_DATABASE_ENGINE=django.db.backends.sqlite3 uv run --no-sync manage.py test solila --settings=solila.settings_test
 ```
 
+# Juntagrico 2.0 upgrade
+
+This branch targets Juntagrico 2.0 with Django 5.2 and retains Python 3.11 and
+PostgreSQL 18. SoliLa's signup and share-selection overrides use the new upstream
+template paths, while keeping the custom membership, trial and payment wording.
+
+Existing timezone behavior is preserved explicitly with `USE_TZ = False` and
+`TIME_ZONE = 'America/Chicago'`. A conversion to Europe/Zurich needs a separate
+comparison and correction of existing job times.
+
+Juntagrico now uses JSON sessions and its own email backend. Existing logins and
+in-progress signup sessions may need to be restarted. The staging override still
+discards outgoing email. Generated depot PDFs use Juntagrico's private
+`internal_files` storage, which is excluded from Git.
+
+Dependency/settings changes do not migrate the database. Run the upgraded app
+against the restored `juntagrico_upgrade_20` copy only after reviewing and applying
+its migrations in the separate migration step. Keep the working 1.7 database intact.
+
 # Upgrade regression checks
 
 Run the same suite against local PostgreSQL 18 before and after upgrading:
@@ -99,11 +118,27 @@ confirmation/login, share ordering, email filtering and staging configuration,
 private depot information, coordinator access, job times, PDF generation/downloads,
 and spreadsheet exports. The original template and export-format tests also run.
 
-The unconfirmed-login test records 1.7's behavior explicitly; 2.0's confirmation
-prompt needs a changed expectation. Upstream fixture/form/mail APIs may also need
-adapters during the upgrade, while the business assertions should be retained.
+The suite retains the 1.7 business assertions using 2.0's bundles, coordinator
+records, private PDF downloads and admin export form. It also covers accepting or
+declining optional extras and the new confirmation requirement at login.
 The timezone test intentionally inherits `USE_TZ`, so a changed Django default
 cannot silently change the tested behavior.
+
+The local share-selection view works around Juntagrico 2.0.14 treating a blank
+share count as `None` during validation. Missing/blank values produce form errors
+when shares are required, preserving both the main-member and combined minimums.
+
+The site's data migration preserves the two bulk-email permissions for existing
+users and groups with `can_send_mails`. Juntagrico 2.0.14 defines that transfer but
+does not run it. The correction is idempotent and runs with the normal `migrate`
+command after the upstream migrations; no manual production SQL is needed.
+
+Plain-text descriptions decode stored HTML entities once before escaping and
+linkifying text. This keeps ampersands, line breaks and links unchanged after
+`sanitize_richtext`, without enabling HTML in plain-text descriptions. The site
+app registers this renderer on Juntagrico's common template library; rich-text
+mode continues to use the upstream renderer. Back up the target database before
+running the cleanup command and verify a subsequent `--dry-run` reports no changes.
 
 Capture the restored database separately, with output outside the repository:
 

@@ -8,6 +8,7 @@ from django.test import RequestFactory, SimpleTestCase, TestCase, override_setti
 from django.urls import resolve, reverse
 from import_export.formats.base_formats import ODS, XLS, XLSX, YAML
 from juntagrico.mailer import EmailSender
+from juntagrico.forms import ShareOrderForm
 from tablib import Dataset
 
 
@@ -40,18 +41,11 @@ class SignupTemplateTests(TestCase):
     @override_settings(REQUIRED_SHARES=2)
     def test_share_form_uses_upstream_minimum_and_keeps_trial_text(self):
         html = self.render_page(
-            "createsubscription/select_shares.html",
-            member=SimpleNamespace(new_shares=0, active_shares_count=0),
-            co_members=[],
-            shares={
-                "existing_main_member": 0,
-                "remaining_required_main_member": 2,
-                "total_required": 2,
-                "remaining_required": 2,
-            },
+            "juntagrico/subscription/create/select_shares.html",
+            form=ShareOrderForm(required=2),
         )
 
-        self.assertRegex(html, r'name="shares_mainmember"[^>]*min="2"')
+        self.assertRegex(html, r'name="of_member"[^>]*min="2"')
         self.assertIn("Für einen Probemonat ist die Einzahlung", html)
         self.assertIn("bootstrap-input-spinner.js", html)
         self.assertIn('name="csrfmiddlewaretoken"', html)
@@ -81,7 +75,7 @@ class WelcomeEmailTests(SimpleTestCase):
         self.assertIn("confirmation-token", body)
 
     @override_settings(
-        EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+        EMAIL_BACKEND="juntagrico.backends.email.LocmemEmailBackend",
         DEBUG=False,
     )
     def test_mail_sender_works_without_smtp_user(self):

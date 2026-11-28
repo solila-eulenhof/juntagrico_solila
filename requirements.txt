@@ -1,5 +1,5 @@
 #git+http://github.com/juntagrico/juntagrico.git@patch
-juntagrico~=1.7.0
-django-import-export[ods,xls,xlsx,yaml]~=4.2.0
+juntagrico~=2.0.0
+django-import-export[ods,xls,xlsx,yaml]~=4.4.0
 gunicorn==22.0.0
 psycopg>=3.1.8
