@@ -23,6 +23,14 @@ refund does not by itself decide membership status. The responsible staff will
 need access to the new membership administration and will have an additional
 administration step.
 
+Cancellation withdrawals also require staff review. Approved during regression
+review: show contact details and leave canceled memberships unchanged when they
+end today, in the future, or have no end date. Do not clear historical activation
+dates or silently remove cancellation/end dates. The member sends their request
+to the members' administration by email; this minimal flow does not create a
+separate approval queue. Once the old membership ended before today, rejoining
+creates a new pending membership for normal staff activation.
+
 This setting does not change upstream's initial data migration. It is expected to
 create 228 memberships: 55 have already ended, and 40 accounts have only unpaid
 shares. Another 115 accounts receive no membership. Unpaid-share and historical

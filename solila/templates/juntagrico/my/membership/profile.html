@@ -1,0 +1,12 @@
+{% extends "juntagrico/my/membership/profile.html" %}
+{% load i18n solila_common %}
+
+{% block button_recreate_membership %}
+    {% if member|membership_requires_staff_review %}
+        <a href="{% url 'membership-create' %}" class="btn btn-outline-success">
+            {% trans "Mitgliederverwaltung kontaktieren" %}
+        </a>
+    {% else %}
+        {{ block.super }}
+    {% endif %}
+{% endblock %}

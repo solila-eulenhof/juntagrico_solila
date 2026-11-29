@@ -16,6 +16,14 @@ from juntagrico.mailer import membernotification
 from juntagrico.views.share import ShareInvitationForm
 
 from solila.forms import patch_horizontal_form_helpers, patch_share_order_validation
+from solila.membership import patch_membership_cancellation_withdrawals
+
+
+class MembershipSaveGuard21Tests(SimpleTestCase):
+    def test_repeated_registration_does_not_wrap_membership_save_again(self):
+        registered = MembershipForm.save
+        patch_membership_cancellation_withdrawals()
+        self.assertIs(MembershipForm.save, registered)
 
 
 class HorizontalHelper21Tests(SimpleTestCase):

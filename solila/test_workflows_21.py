@@ -182,14 +182,17 @@ class ExistingAccountSignup21Tests(legacy.UpgradeFixtures, TestCase):
         membership.refresh_from_db()
         self.assertIsNone(membership.activation_date)
 
-    def test_canceled_current_membership_requires_explicit_reconfirmation(self):
+    def test_canceled_current_membership_requires_staff_review(self):
         membership = Membership.objects.create(account=self.outsider,
             activation_date=date.today() - timedelta(days=30), cancellation_date=date.today())
-        self.request_membership(self.select_regular_subscription())
-        self.finish_order()
+        self.assertRedirects(self.select_regular_subscription(), reverse("cs-membership"), fetch_redirect_response=False)
+        for response in (self.client.get(reverse("cs-membership")),
+                         self.post("cs-membership", {"membership": "on"})):
+            self.assertContains(response, "Mitgliederverwaltung kontaktieren")
+        self.assertFalse(legacy.Subscription.objects.filter(primary_member=self.outsider).exists())
         self.assertEqual(self.outsider.memberships.count(), 1)
         membership.refresh_from_db()
-        self.assertIsNone(membership.cancellation_date)
+        self.assertEqual(membership.cancellation_date, date.today())
 
     def test_account_without_membership_must_request_one(self):
         self.request_membership(self.select_regular_subscription())
@@ -206,6 +209,132 @@ class ExistingAccountSignup21Tests(legacy.UpgradeFixtures, TestCase):
         self.assertEqual(self.outsider.memberships.count(), 2)
         current.refresh_from_db()
         self.assertEqual(current.activation_date, date.today() - timedelta(days=5))
+
+
+class CancellationWithdrawal21Tests(legacy.UpgradeFixtures, TestCase):
+    def setUp(self):
+        self.client = Client(enforce_csrf_checks=True)
+        self.grant(self.coordinator, "notified_on_membership_creation")
+
+    def make_canceled_membership(self, end):
+        return Membership.objects.create(account=self.outsider,
+            activation_date=date.today() - timedelta(days=100),
+            cancellation_date=date.today() - timedelta(days=30), deactivation_date=end)
+
+    def post(self, url, data):
+        return self.client.post(url, {**data,
+            "csrfmiddlewaretoken": self.client.cookies["csrftoken"].value})
+
+    def assert_contact_staff(self, response):
+        self.assertContains(response, "Mitgliederverwaltung kontaktieren")
+        self.assertContains(response, "mailto:info@solila-eulenhof.ch")
+
+    def test_cancellations_ending_today_later_or_without_end_need_staff_with_paid_or_unpaid_share(self):
+        for offset in (0, 7, None):
+            for paid in (False, True):
+                with self.subTest(end_in_days=offset, paid_share=paid):
+                    account = self.make_member(f"Rejoin{offset}{paid}")
+                    end = date.today() + timedelta(days=offset) if offset is not None else None
+                    membership = Membership.objects.create(account=account,
+                        activation_date=date.today() - timedelta(days=100),
+                        cancellation_date=date.today() - timedelta(days=30), deactivation_date=end)
+                    share = Share.objects.create(member=account, paid_date=date.today() if paid else None)
+                    before = Membership.objects.filter(pk=membership.pk).values().get()
+                    self.login_as(account)
+                    profile = self.client.get(reverse("profile"))
+                    self.assertNotContains(profile, "Kündigung zurückziehen")
+                    self.assertContains(profile, "Mitgliederverwaltung kontaktieren")
+                    mail.outbox.clear()
+                    url = reverse("membership-create")
+                    self.assert_contact_staff(self.client.get(url))
+                    self.assert_contact_staff(self.post(url, {"membership": "on", "of_member": "2"}))
+                    self.assertEqual(Membership.objects.filter(pk=membership.pk).values().get(), before)
+                    self.assertEqual(account.memberships.count(), 1)
+                    self.assertEqual(account.share_set.count(), 1)
+                    share.refresh_from_db()
+                    self.assertEqual(share.paid_date, date.today() if paid else None)
+                    self.assertEqual(mail.outbox, [])
+
+    def test_past_membership_can_request_new_membership_visible_for_staff_approval(self):
+        former = self.make_canceled_membership(date.today() - timedelta(days=1))
+        before = Membership.objects.filter(pk=former.pk).values().get()
+        Share.objects.create(member=self.outsider)
+        self.login_as(self.outsider)
+        url = reverse("membership-create")
+        self.assertEqual(self.client.get(url).status_code, 200)
+        mail.outbox.clear()
+        self.assertEqual(self.post(url, {"membership": "on", "of_member": ""}).status_code, 302)
+        requested = self.outsider.memberships.exclude(pk=former.pk).get()
+        self.assertIsNone(requested.activation_date)
+        self.assertEqual(Membership.objects.filter(pk=former.pk).values().get(), before)
+        self.assertTrue(any(self.coordinator.email in m.to and "beantragt" in m.subject for m in mail.outbox))
+        self.login_as(self.admin)
+        response = self.client.get(reverse("manage-membership-requested"))
+        self.assertContains(response, self.outsider.email)
+        self.assertEqual(self.post(reverse("manage-membership-activate"), {"membership_ids": str(requested.pk)}).status_code, 302)
+        requested.refresh_from_db()
+        self.assertEqual(requested.activation_date, date.today())
+        self.assertEqual(Membership.objects.filter(pk=former.pk).values().get(), before)
+
+    def test_invitation_cannot_withdraw_cancellation_or_create_shares(self):
+        membership = self.make_canceled_membership(date.today() + timedelta(days=7))
+        before = Membership.objects.filter(pk=membership.pk).values().get()
+        invitation = Invitee.objects.create(first_name="Reader", last_name="Regression",
+            email=self.outsider.email, invited_by=self.insider, subscription=self.subscription, shares=1)
+        self.login_as(self.outsider)
+        self.client.get(reverse("profile"))
+        mail.outbox.clear()
+        url = reverse("invitation-existing", args=[invitation.key])
+        self.assert_contact_staff(self.client.get(url))
+        self.assert_contact_staff(self.post(url, {"membership": "on", "of_member": "1"}))
+        self.assertEqual(Membership.objects.filter(pk=membership.pk).values().get(), before)
+        self.assertTrue(Invitee.objects.filter(pk=invitation.pk).exists())
+        self.assertFalse(self.outsider.subscriptions.exists())
+        self.assertFalse(self.outsider.share_set.exists())
+        self.assertEqual(mail.outbox, [])
+
+    def test_prepared_signup_summary_cannot_withdraw_cancellation(self):
+        membership = self.make_canceled_membership(date.today())
+        before = Membership.objects.filter(pk=membership.pk).values().get()
+        self.login_as(self.outsider)
+        self.client.get(reverse("profile"))
+        session = self.client.session
+        session["signup"] = {"subscriptions": {str(self.standard.pk): 1},
+            "depot": self.depot.pk, "start_date": date.today().isoformat(),
+            "co_members_done": True, "membership": True, "shares": {"of_member": 1}}
+        session.save()
+        mail.outbox.clear()
+        url = reverse("cs-summary")
+        self.assert_contact_staff(self.client.get(url))
+        self.assert_contact_staff(self.post(url, {"comment": "Cannot bypass staff"}))
+        self.assertEqual(Membership.objects.filter(pk=membership.pk).values().get(), before)
+        self.assertFalse(self.outsider.subscriptions.exists())
+        self.assertFalse(self.outsider.share_set.exists())
+        self.assertEqual(mail.outbox, [])
+
+    def test_membership_form_itself_refuses_to_clear_cancellation(self):
+        from juntagrico.forms.membership import CreateMembershipForm
+        membership = self.make_canceled_membership(date.today())
+        form = CreateMembershipForm(data={"membership": "on"})
+        self.assertTrue(form.is_valid())
+        # No application view is involved: the shared save method is guarded too.
+        from django.core.exceptions import PermissionDenied
+        with self.assertRaises(PermissionDenied):
+            form.save(self.outsider)
+        membership.refresh_from_db()
+        self.assertEqual(membership.deactivation_date, date.today())
+
+    def test_upstream_cancellation_withdrawal_remains_available_when_sync_enabled(self):
+        membership = self.make_canceled_membership(date.today() + timedelta(days=7))
+        Share.objects.create(member=self.outsider, paid_date=date.today())
+        self.login_as(self.outsider)
+        with override_settings(MEMBERSHIP={"enable": True, "required_shares": 1, "sync_shares": True}):
+            url = reverse("membership-create")
+            self.assertEqual(self.client.get(url).status_code, 200)
+            self.assertEqual(self.post(url, {"membership": "on", "of_member": ""}).status_code, 302)
+        membership.refresh_from_db()
+        self.assertIsNone(membership.cancellation_date)
+        self.assertIsNone(membership.deactivation_date)
 
 
 class ManualMembershipWorkflowTests(legacy.UpgradeFixtures, TestCase):
