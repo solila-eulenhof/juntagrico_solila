@@ -111,6 +111,103 @@ class InvitationWorkflowTests(legacy.UpgradeFixtures, TestCase):
         self.assertFalse(legacy.Member.objects.filter(email=self.invitation.email).exists())
 
 
+class ExistingAccountSignup21Tests(legacy.UpgradeFixtures, TestCase):
+    def setUp(self):
+        self.client = Client(enforce_csrf_checks=True)
+        self.login_as(self.outsider)
+
+    def post(self, route, data):
+        return self.client.post(reverse(route), {
+            **data, "csrfmiddlewaretoken": self.client.cookies["csrftoken"].value,
+        })
+
+    def select_regular_subscription(self):
+        response = self.client.get(reverse("cs-subscription"))
+        self.assertEqual(response.status_code, 200)
+        data = {key: "0" for key in response.context["form"].fields if key.startswith("amount[")}
+        data[f"amount[{self.standard.pk}]"] = "1"
+        self.assertRedirects(self.post("cs-subscription", data), reverse("cs-depot"), fetch_redirect_response=False)
+        self.client.get(reverse("cs-depot"))
+        self.assertRedirects(self.post("cs-depot", {"depot": self.depot.pk}), reverse("cs-start"), fetch_redirect_response=False)
+        response = self.client.get(reverse("cs-start"))
+        start = response.context["subscriptionform"].initial["start_date"].isoformat()
+        self.assertRedirects(self.post("cs-start", {"start_date": start}), reverse("cs-co-members"), fetch_redirect_response=False)
+        self.assertEqual(self.client.get(reverse("cs-co-members")).status_code, 200)
+        return self.client.get(reverse("cs-co-members") + "?next")
+
+    def request_membership(self, response):
+        self.assertRedirects(response, reverse("cs-membership"), fetch_redirect_response=False)
+        response = self.client.get(reverse("cs-membership"))
+        self.assertIsNotNone(legacy.post_form_containing(response, "membership"))
+        self.assertEqual(self.post("cs-membership", {}).status_code, 200)
+        self.assertRedirects(self.client.get(reverse("cs-summary")), reverse("cs-membership"), fetch_redirect_response=False)
+        self.assertFalse(legacy.Subscription.objects.filter(primary_member=self.outsider).exists())
+        self.assertRedirects(self.post("cs-membership", {"membership": "on"}), reverse("cs-shares"), fetch_redirect_response=False)
+
+    def finish_order(self):
+        self.assertEqual(self.client.get(reverse("cs-shares")).status_code, 200)
+        self.assertRedirects(self.post("cs-shares", {"of_member": "1"}), reverse("cs-summary"), fetch_redirect_response=False)
+        self.assertEqual(self.client.get(reverse("cs-summary")).status_code, 200)
+        self.assertEqual(self.post("cs-summary", {"comment": "Membership regression"}).status_code, 302)
+        subscription = legacy.Subscription.objects.get(primary_member=self.outsider)
+        self.assertEqual(subscription.parts.get().type_id, self.standard.pk)
+
+    def test_ended_membership_requires_a_new_request_before_ordering(self):
+        former = Membership.objects.create(account=self.outsider,
+            activation_date=date.today() - timedelta(days=100),
+            cancellation_date=date.today() - timedelta(days=30),
+            deactivation_date=date.today() - timedelta(days=10))
+        self.request_membership(self.select_regular_subscription())
+        self.finish_order()
+        former.refresh_from_db()
+        self.assertEqual(former.deactivation_date, date.today() - timedelta(days=10))
+        requested = self.outsider.memberships.exclude(pk=former.pk).get()
+        self.assertIsNone(requested.activation_date)
+        self.assertIsNone(requested.cancellation_date)
+
+    def test_active_membership_skips_reapplication_and_is_unchanged(self):
+        membership = Membership.objects.create(account=self.outsider, activation_date=date.today() - timedelta(days=10))
+        self.assertRedirects(self.select_regular_subscription(), reverse("cs-shares"), fetch_redirect_response=False)
+        self.finish_order()
+        self.assertEqual(self.outsider.memberships.count(), 1)
+        membership.refresh_from_db()
+        self.assertEqual(membership.activation_date, date.today() - timedelta(days=10))
+        self.assertIsNone(membership.cancellation_date)
+
+    def test_pending_membership_is_not_requested_again(self):
+        membership = Membership.objects.create(account=self.outsider)
+        self.assertRedirects(self.select_regular_subscription(), reverse("cs-shares"), fetch_redirect_response=False)
+        self.finish_order()
+        self.assertEqual(self.outsider.memberships.count(), 1)
+        membership.refresh_from_db()
+        self.assertIsNone(membership.activation_date)
+
+    def test_canceled_current_membership_requires_explicit_reconfirmation(self):
+        membership = Membership.objects.create(account=self.outsider,
+            activation_date=date.today() - timedelta(days=30), cancellation_date=date.today())
+        self.request_membership(self.select_regular_subscription())
+        self.finish_order()
+        self.assertEqual(self.outsider.memberships.count(), 1)
+        membership.refresh_from_db()
+        self.assertIsNone(membership.cancellation_date)
+
+    def test_account_without_membership_must_request_one(self):
+        self.request_membership(self.select_regular_subscription())
+        self.finish_order()
+        self.assertIsNone(self.outsider.memberships.get().activation_date)
+
+    def test_account_with_historical_and_current_membership_uses_current_one(self):
+        Membership.objects.create(account=self.outsider,
+            activation_date=date.today() - timedelta(days=100), cancellation_date=date.today() - timedelta(days=30),
+            deactivation_date=date.today() - timedelta(days=10))
+        current = Membership.objects.create(account=self.outsider, activation_date=date.today() - timedelta(days=5))
+        self.assertRedirects(self.select_regular_subscription(), reverse("cs-shares"), fetch_redirect_response=False)
+        self.finish_order()
+        self.assertEqual(self.outsider.memberships.count(), 2)
+        current.refresh_from_db()
+        self.assertEqual(current.activation_date, date.today() - timedelta(days=5))
+
+
 class ManualMembershipWorkflowTests(legacy.UpgradeFixtures, TestCase):
     def grant_membership_responsibilities(self):
         self.grant(self.coordinator, "view_member", "change_member", "notified_on_member_creation")

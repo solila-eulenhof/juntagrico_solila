@@ -84,7 +84,7 @@ in step 7. Its business data, all 713 job times, exact 228-membership mapping,
 and planned permission transfers match the pre-upgrade evidence. The other five
 local databases remain unchanged. Production and staging have not been upgraded
 to 2.1. A fresh restore of a 2.0 backup still needs its own approved migration.
-The full regression suite passes 101 tests on disposable SQLite and PostgreSQL 18.
+The full regression suite passes 107 tests on disposable SQLite and PostgreSQL 18.
 It covers the approved membership policy, invitations, historical membership data
 migration, and the before/after comparator as well as the earlier business checks.
 Focused implementation checks can be run on an isolated database:
@@ -181,6 +181,12 @@ Templates load through app directories once, avoiding duplicate overrides.
 The site app also makes share refunds honor `sync_shares=False`: a refund records
 the payment without confirming a pending membership departure. Upstream's automatic
 refund behavior remains available if synchronization is explicitly enabled.
+
+`SIGNUP_MANAGER` selects the site's subclass to correct 2.1.1's inverted membership
+check. Current or pending uncanceled memberships skip reapplication when ordering
+an Abo. Former members must explicitly request a new membership; a canceled current
+membership requires explicit reconfirmation. Workflow tests cover both paths through
+order completion and check that historical memberships remain unchanged.
 
 The site's data migration preserves the two bulk-email permissions for existing
 users and groups with `can_send_mails`. Juntagrico 2.0.14 defines that transfer but

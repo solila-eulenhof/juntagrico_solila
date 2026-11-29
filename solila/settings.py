@@ -242,6 +242,8 @@ MEMBERSHIP = {
     'sync_shares': False,
     'skip_if_optional': False,
 }
+# Correct 2.1.1's inverted check for existing memberships during Abo signup.
+SIGNUP_MANAGER = 'solila.signup.SignupManager'
 # Preserve existing activation/deactivation communication practices.
 DISABLE_NOTIFICATIONS = [
     'membership_activated',
