@@ -1,7 +1,7 @@
 """Behavioral upgrade checks, using synthetic records and isolated test settings.
 
-Keep the 1.7 business assertions while using 2.0 bundles, coordinator records,
-JSON signup sessions, private PDF storage, and email backend filtering.
+Keep the original business assertions while using 2.1's membership requests,
+co-subscriber invitations, bundles, private PDFs, and email backend filtering.
 """
 
 from copy import deepcopy
@@ -145,6 +145,35 @@ class UpgradeFixtures:
         ).count(), len(codenames))
 
 
+def post_form_containing(response, field_name):
+    """Find the actual submitting form, ignoring unrelated forms on the page."""
+    from html.parser import HTMLParser
+
+    class FormParser(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.current = None
+            self.forms = []
+
+        def handle_starttag(self, tag, attrs):
+            attrs = dict(attrs)
+            if tag == "form":
+                self.current = {"method": attrs.get("method", "get").lower(), "fields": set()}
+                self.forms.append(self.current)
+            elif tag in ("input", "select", "textarea", "button") and self.current is not None:
+                if "name" in attrs:
+                    self.current["fields"].add(attrs["name"])
+
+        def handle_endtag(self, tag):
+            if tag == "form":
+                self.current = None
+
+    parser = FormParser()
+    parser.feed(response.content.decode())
+    return next((form for form in parser.forms
+                 if form["method"] == "post" and field_name in form["fields"]), None)
+
+
 class SignupFlowTests(UpgradeFixtures, TestCase):
     def setUp(self):
         self.client = Client(enforce_csrf_checks=True)
@@ -199,7 +228,16 @@ class SignupFlowTests(UpgradeFixtures, TestCase):
         if co_member:
             response = self.post("cs-co-members", self.member_data("comember@example.invalid", "CoMember"))
             self.assertEqual(response.status_code, 302)
-        self.redirects_to(self.client.get(reverse("cs-co-members") + "?next"), "cs-shares")
+        self.redirects_to(self.client.get(reverse("cs-co-members") + "?next"), "cs-membership")
+        response = self.client.get(reverse("cs-membership"))
+        self.assertContains(response, "Mitgliederverwaltung bestätigt")
+        self.assertContains(response, "Mitgliederverwaltung bestätigt", count=1)
+        self.assertContains(response, "Statuten_SoliLa_Genossenschaft.pdf")
+        membership_form = post_form_containing(response, "membership")
+        self.assertIsNotNone(membership_form, "Membership checkbox must be inside a POST form")
+        self.assertTrue({"csrfmiddlewaretoken", "submit"} <= membership_form["fields"])
+        self.assertEqual(self.post("cs-membership", {}).status_code, 200)
+        self.redirects_to(self.post("cs-membership", {"membership": "on"}), "cs-shares")
         self.assertContains(self.client.get(reverse("cs-shares")), "Für einen Probemonat ist die Einzahlung")
 
     def finish_signup(self, subtype, co_member=False, extra_type=None, select_extra=True):
@@ -220,6 +258,9 @@ class SignupFlowTests(UpgradeFixtures, TestCase):
         self.assertEqual(subscription.parts.filter(type=subtype).count(), 2 if co_member else 1)
         self.assertEqual(member.share_set.count(), 1)
         self.assertIsNone(member.share_set.get().paid_date)
+        membership = member.memberships.get()
+        self.assertIsNone(membership.activation_date)
+        self.assertIsNone(membership.deactivation_date)
         return member, subscription
 
     def test_regular_signup_confirmation_and_password_login(self):
@@ -237,6 +278,15 @@ class SignupFlowTests(UpgradeFixtures, TestCase):
         self.assertEqual(str(self.client.session["_auth_user_id"]), str(member.user_id))
         self.assertEqual(self.client.get(reverse("profile")).status_code, 200)
 
+    def test_another_visitors_invitation_does_not_break_signup(self):
+        invitation = apps.get_model("juntagrico", "Invitee").objects.create(
+            first_name="Invited", last_name="Regression", email="invited@example.invalid",
+            invited_by=self.insider, subscription=self.subscription, shares=1,
+        )
+        visitor = Client(enforce_csrf_checks=True)
+        self.assertEqual(visitor.get(reverse("invitation-new", args=[invitation.key])).status_code, 200)
+        self.finish_signup(self.standard)
+
     def test_trial_signup_creates_an_unpaid_share_and_28_day_trial(self):
         _, subscription = self.finish_signup(self.trial)
         part = subscription.parts.get()
@@ -244,12 +294,14 @@ class SignupFlowTests(UpgradeFixtures, TestCase):
         self.assertEqual(part.type.shares, 0)
         self.assertEqual(str(part.type.price), "63.00")
 
-    def test_co_member_signup_keeps_membership_and_share_allocation(self):
+    def test_co_member_signup_creates_invitation_with_share_allocation(self):
         _, subscription = self.finish_signup(self.standard, co_member=True)
-        co_member = Member.objects.get(email="comember@example.invalid")
-        self.assertTrue(SubscriptionMembership.objects.filter(member=co_member, subscription=subscription).exists())
-        self.assertEqual(co_member.share_set.count(), 1)
-        self.assertIsNone(co_member.share_set.get().paid_date)
+        self.assertFalse(Member.objects.filter(email="comember@example.invalid").exists())
+        invitation = apps.get_model("juntagrico", "Invitee").objects.get(email="comember@example.invalid")
+        self.assertEqual(invitation.subscription_id, subscription.pk)
+        self.assertEqual(invitation.shares, 1)
+        self.assertIsNotNone(invitation.sent_at)
+        self.assertTrue(any("comember@example.invalid" in message.to for message in mail.outbox))
 
     def test_missing_or_zero_shares_cannot_complete_trial_signup(self):
         # SoliLa's wording waives payment for a trial; it does not waive ordering
@@ -629,6 +681,7 @@ class UpgradeBaselineTests(UpgradeFixtures, TestCase):
     def test_audit_rejects_working_database_and_remote_hosts(self):
         config = {"ENGINE": "django.db.backends.postgresql", "NAME": "juntagrico_upgrade_20", "HOST": "localhost"}
         validate_target(config)
-        for change in ({"NAME": "juntagrico"}, {"HOST": "production.example.invalid"}, {"ENGINE": "django.db.backends.sqlite3"}):
+        validate_target({**config, "NAME": "juntagrico_upgrade_21"})
+        for change in ({"NAME": "juntagrico"}, {"NAME": "juntagrico_upgrade_21_other"}, {"HOST": "production.example.invalid"}, {"ENGINE": "django.db.backends.sqlite3"}):
             with self.subTest(change=change), self.assertRaises(CommandError):
                 validate_target({**config, **change})

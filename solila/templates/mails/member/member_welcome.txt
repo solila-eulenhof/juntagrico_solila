@@ -10,11 +10,11 @@
 {% vocabulary "member_type" as v_member_type %}
 Wir freuen uns, dich bei der SoliLa zu begrüssen.
 
-{% blocktrans %}Um dich auf {{serverurl}} einloggen zu können benutze folgende Daten{% endblocktrans %}:
-{% trans "E-Mail Adresse" %}: {{ member.email }}
+{% blocktrans %}Um dich auf {{server_url}} einloggen zu können benutze folgende Daten{% endblocktrans %}:
+{% trans "E-Mail Adresse" %}: {{ recipient.email }}
 {% trans "Passwort" %}: {{ password }}
 {% blocktrans %}Nutze den Bestätigungslink um deine E-Mail-Adresse zu bestätigen.{% endblocktrans %}
-{% trans "Bestätigungslink" %}: {{ serverurl }}{% url 'confirm' member.get_hash %}
+{% trans "Bestätigungslink" %}: {{ server_url }}{% url 'confirm' recipient.get_hash %}
 
 {% blocktrans %}Bei Fragen schreibe eine Mail an {{ c_info_email }}{% endblocktrans %}.
 

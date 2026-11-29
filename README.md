@@ -59,6 +59,47 @@ these files locally; the command below leaves pending depot changes untouched:
 uv run manage.py generate_depot_list --force --no-future
 ```
 
+# Juntagrico 2.1 upgrade (in progress)
+
+This branch targets Juntagrico 2.1.1 with Django 5.2, Python 3.11 and PostgreSQL 18.
+The approved behavior is recorded in [the behavior review](docs/upgrade-2.1-behavior-review.md):
+
+- Staff explicitly activates/deactivates memberships (`MEMBERSHIP['sync_shares']=False).
+- Regular and trial signup still requests membership and orders at least one share.
+  The 28-day trial continues to waive share payment during the trial.
+- The four new membership/subscription activation/deactivation emails are disabled.
+  Existing notifications and co-subscriber invitation emails remain enabled.
+- Account and membership wording are distinct; statutes appear at initial signup
+  and are accepted at the membership step using one `DOCUMENTS` declaration.
+- Existing timezone behavior remains `USE_TZ=False`, `TIME_ZONE='America/Chicago'`.
+
+Signup text now overrides 2.1's introduction snippets. The welcome email uses the
+new `recipient` context, and share emails use the currency formatter. A data migration
+copies existing account view/change and request/cancellation notification grants
+to the corresponding membership permissions, preserving direct and group grants.
+It does not grant the new global bulk-email or job-message permissions.
+
+The restored `juntagrico_upgrade_21` database was backed up and migrated locally
+in step 7. Its business data, all 713 job times, exact 228-membership mapping,
+and planned permission transfers match the pre-upgrade evidence. The other five
+local databases remain unchanged. Production and staging have not been upgraded
+to 2.1. A fresh restore of a 2.0 backup still needs its own approved migration.
+The full regression suite passes 101 tests on disposable SQLite and PostgreSQL 18.
+It covers the approved membership policy, invitations, historical membership data
+migration, and the before/after comparator as well as the earlier business checks.
+Focused implementation checks can be run on an isolated database:
+
+```shell
+JUNTAGRICO_DATABASE_ENGINE=django.db.backends.sqlite3 uv run --no-sync manage.py test \
+  solila.test_upgrade_21 --settings=solila.settings_test
+```
+
+`makemigrations solila --check --dry-run` reports no project model changes. The
+global check proposes an upstream `Subscription.nickname` help-text change because
+our vocabulary uses "Mitabonnenten" rather than "MitabonnentInnen". This was verified
+to change only `help_text`, with no database-schema attributes changed. Do not
+generate that migration in site-packages.
+
 # Juntagrico 1.7 upgrade
 
 Before migrating the main database, back it up and restore the backup into a separate test database.
@@ -85,9 +126,9 @@ JUNTAGRICO_DATABASE_ENGINE=django.db.backends.sqlite3 uv run --no-sync manage.py
 
 # Juntagrico 2.0 upgrade
 
-This branch targets Juntagrico 2.0 with Django 5.2 and retains Python 3.11 and
-PostgreSQL 18. SoliLa's signup and share-selection overrides use the new upstream
-template paths, while keeping the custom membership, trial and payment wording.
+The completed 2.0 upgrade introduced Django 5.2 while retaining Python 3.11 and
+PostgreSQL 18. It moved SoliLa's signup and share-selection overrides to the new
+upstream template paths, keeping the custom membership, trial and payment wording.
 
 Existing timezone behavior is preserved explicitly with `USE_TZ = False` and
 `TIME_ZONE = 'America/Chicago'`. A conversion to Europe/Zurich needs a separate
@@ -124,9 +165,22 @@ declining optional extras and the new confirmation requirement at login.
 The timezone test intentionally inherits `USE_TZ`, so a changed Django default
 cannot silently change the tested behavior.
 
-The local share-selection view works around Juntagrico 2.0.14 treating a blank
-share count as `None` during validation. Missing/blank values produce form errors
-when shares are required, preserving both the main-member and combined minimums.
+Juntagrico 2.1.1 still treats a blank share count as `None` during validation.
+The site app patches the shared `ShareOrderForm.clean` method once at startup,
+covering signup, membership requests, invitations, and session validation, including
+already-imported form aliases and subclasses. Missing/blank values produce form
+errors when shares are required; existing shares allow an empty additional order.
+The original main-member and combined minimum checks remain in place. The old
+share-selection route override is no longer needed. Share forms and forms using
+`HorizontalFormMixin` each get their own helper: opening an invitation cannot
+disable form tags or CSRF on subsequent signup, membership, or subscription
+handoff forms. Cross-session workflow tests verify actual POST form wrappers,
+CSRF fields, and successful signup and handoff after viewing an invitation.
+Templates load through app directories once, avoiding duplicate overrides.
+
+The site app also makes share refunds honor `sync_shares=False`: a refund records
+the payment without confirming a pending membership departure. Upstream's automatic
+refund behavior remains available if synchronization is explicitly enabled.
 
 The site's data migration preserves the two bulk-email permissions for existing
 users and groups with `can_send_mails`. Juntagrico 2.0.14 defines that transfer but
@@ -152,8 +206,10 @@ JUNTAGRICO_DATABASE_NAME=juntagrico_upgrade_20 JUNTAGRICO_STAGING=1 \
   --compare /path/outside/repository/before.json
 ```
 
-This command only accepts the local `juntagrico_upgrade_20` PostgreSQL database,
-uses a repeatable-read, read-only transaction, and refuses to overwrite evidence.
+This command only accepts the local `juntagrico_upgrade_20` and
+`juntagrico_upgrade_21` PostgreSQL databases, uses a repeatable-read, read-only
+transaction, and refuses to overwrite evidence. Use `juntagrico_upgrade_21` in the
+examples above when capturing the 2.0 baseline for the 2.1 upgrade.
 Snapshots contain personal-field fingerprints, subscription configuration,
 coordinator mappings, user/group permission grants, and every job's local and UTC
 time. Files are created with private permissions. Product/category/bundle mappings
@@ -161,6 +217,23 @@ are normalized for the 1.7-to-2.0 transition; permission comparison checks the
 documented new grants as well as preserved grants. A difference produces a failing
 exit status and must be reviewed, including any intended rich-text/timezone change.
 The 2.0 audit path must be verified against the actual migrated copy in step 6.
+
+For the 2.0-to-2.1 comparison, after migration has separately been approved and
+applied to the restored copy, also supply the private membership expectations
+captured before upgrading:
+
+```shell
+JUNTAGRICO_DATABASE_NAME=juntagrico_upgrade_21 JUNTAGRICO_STAGING=1 \
+  uv run --no-sync manage.py upgrade_baseline --output /path/outside/repository/after-2.1.json \
+  --compare /path/outside/repository/database-baseline-2.0.json \
+  --membership-expectations /path/outside/repository/expected-memberships-2.1.json
+```
+
+The comparator requires that mapping, checks exact membership accounts/dates,
+preserves old fields/configuration/job times, verifies membership-required flags
+and the approved manual policy, and allows only the planned permission additions.
+It also checks that the new invitation/message/surcharge/absence tables start empty.
+Membership notes are hashed. The original 2.0 baseline file remains valid.
 
 # Hosted staging app
 

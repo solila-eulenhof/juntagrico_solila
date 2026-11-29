@@ -2,13 +2,12 @@
 {% load i18n %}
 {% load juntagrico.config %}
 
-{% block intro_1 %}
-    {% config "share_price" as c_share_price %}
-    {% trans "Infos" %}:
-    {% blocktrans trimmed with share_price=c_share_price %}
-    Um Mitglied der SoliLa zu werden, musst du mindestens 1 Anteilschein (CHF {{ share_price }}) erwerben.
-    Natürlich kannst du auch mehrere Anteilscheine zeichnen.
-    Beim Austritt aus der Genossenschaft bekommst du deine(n) Anteilschein(e) zurückerstattet.
-    <b>Für einen Probemonat ist die Einzahlung eines Anteilscheins nicht erforderlich</b> (einfach auf weiter klicken und den Anteilschein ignorieren).
-    {% endblocktrans %}
+{% block intro %}
+    {{ block.super }}
+    <p>
+        {% blocktrans trimmed %}
+        Für einen Probemonat ist die Einzahlung eines Anteilscheins nicht erforderlich.
+        Der Anteilschein wird bei der Anmeldung bestellt, muss aber während des Probemonats nicht bezahlt werden.
+        {% endblocktrans %}
+    </p>
 {% endblock %}

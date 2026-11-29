@@ -1,0 +1,20 @@
+{% extends "juntagrico/subscription/create/snippets/membership_intro.html" %}
+{% load i18n %}
+
+{% block info_required_with_subscription %}
+    {{ block.super }}
+    <br>
+    {% blocktrans trimmed %}
+    Hier beantragst du deine Mitgliedschaft bei der SoliLa. Deine Aufnahme wird von der
+    Mitgliederverwaltung bestätigt.
+    {% endblocktrans %}
+{% endblock %}
+
+{% block info_required_with_no_subscription %}
+    {{ block.super }}
+    <br>
+    {% blocktrans trimmed %}
+    Hier beantragst du deine Mitgliedschaft bei der SoliLa. Deine Aufnahme wird von der
+    Mitgliederverwaltung bestätigt.
+    {% endblocktrans %}
+{% endblock %}

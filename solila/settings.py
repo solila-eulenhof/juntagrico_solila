@@ -58,7 +58,9 @@ DATABASES = {
 TEMPLATES = [
     {
         'BACKEND': 'django.template.backends.django.DjangoTemplates',
-        'DIRS': ['solila/templates'],
+        # App-directory loading finds SoliLa first. Listing it here as well would
+        # load same-name overrides twice when they extend the packaged template.
+        'DIRS': [],
         'OPTIONS': {
             'context_processors': [
                 'django.contrib.auth.context_processors.auth',
@@ -179,23 +181,17 @@ MEDIA_ROOT = 'media'
 """
 CRISPY_TEMPLATE_PACK = 'bootstrap4'
 
-VOCABULARY = {
-    'member': 'Mitglied',
-    'member_pl': 'Mitglieder',
-    'assignment': 'Arbeitseinsatz',
-    'assignment_pl': 'Arbeitseinsätze',
-    'share': 'Anteilschein',
-    'share_pl': 'Anteilscheine',
-    'subscription': 'Abo',
-    'subscription_pl': 'Abos',
-    'co_member': 'Mitabonnent',
-    'co_member_pl': 'Mitabonnenten',
-    'price': 'Betriebsbeitrag',
-    'member_type': 'Mitglied',
-    'member_type_pl': 'Mitglieder',
-    'depot': 'Depot',
-    'depot_pl': 'Depots'
-}
+VOCABULARY = defaults.german(
+    account=('Konto', 'Konten', 'n'),
+    member_type=('Mitglied', 'Mitglieder', 'n'),
+    membership=('Mitgliedschaft', 'Mitgliedschaften', 'f'),
+    assignment=('Arbeitseinsatz', 'Arbeitseinsätze', 'm'),
+    share=('Anteilschein', 'Anteilscheine', 'm'),
+    subscription=('Abo', 'Abos', 'n'),
+    co_member=('Mitabonnent', 'Mitabonnenten', 'm'),
+    depot=('Depot', 'Depots', 'n'),
+    price='Betriebsbeitrag',
+)
 ORGANISATION_NAME = "SoliLa"
 ORGANISATION_NAME_CONFIG = {"type": "Genossenschaft",
                             "gender": "F"}
@@ -219,7 +215,16 @@ ORGANISATION_WEBSITE = {
     'url': "https://www.solila.ch"
 }
 BUSINESS_REGULATIONS = ""
-BYLAWS = "https://solila.ch/wordpress/wp-content/uploads/2020/10/Statuten_SoliLa_Genossenschaft.pdf"
+# Declare the statutes once: show them at signup, accept them at membership signup.
+# Avoid combining DOCUMENTS with legacy URLs, which 2.1.1 appends on every lookup.
+BYLAWS = ""
+DOCUMENTS = [
+    (
+        ('Statuten', 'die Statuten'),
+        'https://solila.ch/wordpress/wp-content/uploads/2020/10/Statuten_SoliLa_Genossenschaft.pdf',
+        'account-signup membership-signup-accept account subscription',
+    ),
+]
 STYLES = {'static': ['css/solila.css']}
 FAVICON = "/static/juntagrico/img/favicono.ico"
 FAQ_DOC = ""
@@ -227,8 +232,25 @@ EXTRA_SUB_INFO = ""
 ACTIVITY_AREA_INFO = ""
 SHARE_PRICE = "200"
 ENABLE_SHARES = True
+REQUIRED_SHARES = 1
+MEMBERSHIP = {
+    'enable': True,
+    'required_shares': 1,
+    'cumulative_shares': False,
+    'required_on_signup': 'if_no_sub',
+    'fee': 0,
+    'sync_shares': False,
+    'skip_if_optional': False,
+}
+# Preserve existing activation/deactivation communication practices.
+DISABLE_NOTIFICATIONS = [
+    'membership_activated',
+    'membership_deactivated',
+    'subscription_activated',
+    'subscription_deactivated',
+]
 BASE_FEE = ""
-CURRENCY = "CHF"
+CURRENCY = "CHF {}"
 ASSIGNMENT_UNIT = "ENTITY"
 JOBS_FRONTPAGE = {
     'promoted_types': [],

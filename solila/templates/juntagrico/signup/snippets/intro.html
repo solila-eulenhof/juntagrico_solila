@@ -1,0 +1,22 @@
+{% extends "juntagrico/signup/snippets/intro.html" %}
+{% load i18n %}
+
+{% block intro_1 %}
+    <p>Interessiert an der SoliLa?</p>
+{% endblock %}
+
+{% block intro_2 %}
+    {% blocktrans trimmed %}
+    Die Mitglieder tragen im Rahmen ihrer Motivationen, Prioritäten und Möglichkeiten gemeinsam zum
+    Gelingen des Betriebes bei. Wer bei der SoliLa Mitglied ist, verpflichtet sich zur Mitarbeit.
+    Zusätzliches wie auch spontanes Engagement sind jederzeit willkommen.
+    {% endblocktrans %}
+{% endblock %}
+
+{% block read_instructions %}
+    <p>
+        {% blocktrans trimmed %}
+        Bevor du dich als Mitglied oder für einen Probemonat anmeldest, lies bitte folgendes durch:
+        {% endblocktrans %}
+    </p>
+{% endblock %}

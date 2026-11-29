@@ -12,9 +12,9 @@ from solila.upgrade_baseline import capture_baseline, compare_baselines
 
 def validate_target(config):
     if (config["ENGINE"] != "django.db.backends.postgresql"
-            or config["NAME"] != "juntagrico_upgrade_20"
+            or config["NAME"] not in {"juntagrico_upgrade_20", "juntagrico_upgrade_21"}
             or config["HOST"] not in ("localhost", "127.0.0.1", "::1")):
-        raise CommandError("This audit only accepts the local juntagrico_upgrade_20 PostgreSQL database.")
+        raise CommandError("This audit only accepts the local juntagrico_upgrade_20 or juntagrico_upgrade_21 PostgreSQL database.")
 
 
 class Command(BaseCommand):
@@ -23,9 +23,13 @@ class Command(BaseCommand):
     def add_arguments(self, parser):
         parser.add_argument("--output", required=True, type=Path)
         parser.add_argument("--compare", type=Path)
+        parser.add_argument("--membership-expectations", type=Path,
+                            help="Private step 3 membership mapping required for a 2.0-to-2.1 comparison.")
 
     def handle(self, *args, **options):
         validate_target(connection.settings_dict)
+        if options["membership_expectations"] and not options["compare"]:
+            raise CommandError("--membership-expectations requires --compare.")
         output = options["output"].resolve()
         if output.is_relative_to(Path(settings.BASE_DIR).resolve()):
             raise CommandError("Store database evidence outside the repository.")
@@ -44,7 +48,14 @@ class Command(BaseCommand):
         self.stdout.write(f"Saved {len(snapshot['jobs'])} job times and {len(snapshot['core'])} model fingerprints to {output}")
         if options["compare"]:
             previous = json.loads(options["compare"].read_text())
-            differences = compare_baselines(previous, snapshot)
+            expected_memberships = None
+            if options["membership_expectations"]:
+                expectations = json.loads(options["membership_expectations"].read_text())
+                if (expectations.get("database") != previous["environment"]["database"]
+                        or expectations.get("source_version") != previous["environment"]["juntagrico"]):
+                    raise CommandError("Membership expectations must match the source baseline database and version.")
+                expected_memberships = expectations["expected_memberships"]
+            differences = compare_baselines(previous, snapshot, expected_memberships=expected_memberships)
             if differences:
                 raise CommandError("Baseline differences: " + ", ".join(differences))
             self.stdout.write(self.style.SUCCESS("Business data matches the previous baseline."))

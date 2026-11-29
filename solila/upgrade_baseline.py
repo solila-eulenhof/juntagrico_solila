@@ -1,9 +1,11 @@
 """Read-only upgrade evidence. Snapshots belong outside the repository.
 
 Represent 1.7 sizes/products using the expected 2.0 bundle/category relationships.
-Hash personal fields; retain IDs, configuration and times for migration checks.
+Compare 2.1 memberships against the reviewed pre-upgrade mapping and permission
+transfer. Hash personal fields; retain IDs, configuration and job times.
 """
 
+from copy import deepcopy
 from datetime import datetime, timezone
 from decimal import Decimal
 import hashlib
@@ -15,6 +17,7 @@ from django.conf import settings
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import connection
 from django.db.migrations.executor import MigrationExecutor
+from juntagrico.config import Config
 
 
 def digest(value):
@@ -81,6 +84,8 @@ def capture_baseline():
         row.update({field: number(getattr(subtype, field)) for field in ("price", "required_assignments", "required_core_assignments")})
         row["bundle_id"] = subtype.bundle_id if modern else subtype.size_id
         row["is_extra"] = subtype.is_extra if modern else subtype.size.product.is_extra
+        if hasattr(subtype, "requires_membership"):
+            row["requires_membership"] = subtype.requires_membership
         types.append(row)
 
     users = []
@@ -149,8 +154,8 @@ def capture_baseline():
             valid = False
         templates.append({"id": template.pk, "code_sha256": digest(template.code), "code_compiles": valid})
     executor = MigrationExecutor(connection)
-    return {
-        "format_version": 1,
+    snapshot = {
+        "format_version": 2,
         "environment": {"captured_at": datetime.now(timezone.utc).isoformat(), "juntagrico": version("juntagrico"),
                         "django": version("Django"), "database": connection.settings_dict["NAME"],
                         "use_tz": settings.USE_TZ, "time_zone": settings.TIME_ZONE},
@@ -162,11 +167,40 @@ def capture_baseline():
         "diagnostics": {"saved_templates": templates, "unconfirmed_members": model("Member").objects.filter(confirmed=False).count(),
                         "pending_migrations": [f"{migration.app_label}.{migration.name}" for migration, _ in executor.migration_plan(executor.loader.graph.leaf_nodes())]},
     }
+    try:
+        membership_model = model("Membership")
+    except LookupError:
+        pass
+    else:
+        snapshot["memberships"] = [{
+            **{key: value.isoformat() if hasattr(value, "isoformat") else value
+               for key, value in row.items() if key != "notes"},
+            "notes_sha256": digest(row["notes"]),
+        } for row in membership_model.objects.order_by("pk").values(
+            "id", "account_id", "creation_date", "activation_date", "cancellation_date",
+            "deactivation_date", "number", "notes",
+        )]
+        snapshot["membership_settings"] = {
+            key: Config.membership(key) for key in (
+                "enable", "required_shares", "cumulative_shares", "required_on_signup",
+                "fee", "sync_shares", "skip_if_optional",
+            )
+        }
+        snapshot["new_21_models"] = {name: model_snapshot(model(name)) for name in (
+            "JobMessage", "SubscriptionSurcharge", "SubscriptionAbsence", "Invitee",
+        )}
+    return snapshot
 
 
-def compare_baselines(before, after):
+def compare_baselines(before, after, expected_memberships=None):
     """Describe changed business data; ignore capture dates and added model fields."""
     differences = []
+    old_release = tuple(before["environment"]["juntagrico"].split(".")[:2])
+    new_release = tuple(after["environment"]["juntagrico"].split(".")[:2])
+    upgrading_21 = old_release == ("2", "0") and new_release == ("2", "1")
+    for key in ("use_tz", "time_zone"):
+        if before["environment"][key] != after["environment"][key]:
+            differences.append("environment." + key)
     for name, previous in before["core"].items():
         current = after["core"].get(name, {})
         if previous["count"] != current.get("count"):
@@ -174,10 +208,33 @@ def compare_baselines(before, after):
         for field, fingerprint in previous["fields"].items():
             if fingerprint != current.get("fields", {}).get(field):
                 differences.append(f"core.{name}.{field}")
-    for section in ("configuration", "coordinators", "jobs"):
+    expected_configuration = deepcopy(before["configuration"])
+    if upgrading_21:
+        for subtype in expected_configuration["types"]:
+            subtype.setdefault("requires_membership", True)
+    if expected_configuration != after["configuration"]:
+        differences.append("configuration")
+    for section in ("coordinators", "jobs"):
         if before[section] != after[section]:
             differences.append(section)
-    if before["environment"]["juntagrico"].split(".")[0] == after["environment"]["juntagrico"].split(".")[0]:
+    if upgrading_21:
+        # These are the only new grants made by SoliLa's 0002 data migration.
+        mapping = {
+            "view_member": "view_membership", "change_member": "change_membership",
+            "notified_on_member_creation": "notified_on_membership_creation",
+            "notified_on_member_cancellation": "notified_on_membership_cancellation",
+        }
+        expected_permissions = deepcopy(before["permissions"])
+        for kind, fields in (("users", ("direct", "explicit")), ("groups", ("permissions",))):
+            for row in expected_permissions[kind]:
+                for field in fields:
+                    grants = set(row[field])
+                    grants.update("juntagrico." + new for old, new in mapping.items()
+                                  if "juntagrico." + old in row[field])
+                    row[field] = sorted(grants)
+        if expected_permissions != after["permissions"]:
+            differences.append("permissions")
+    elif old_release[0] == new_release[0]:
         if before["permissions"] != after["permissions"]:
             differences.append("permissions")
     else:
@@ -198,4 +255,31 @@ def compare_baselines(before, after):
                     differences.append(f"permissions.{kind}.{old['id']}")
                 elif kind == "users" and (old["groups"] != row["groups"] or old["is_superuser"] != row["is_superuser"]):
                     differences.append(f"permissions.users.{old['id']}.membership")
+    if upgrading_21:
+        if expected_memberships is None:
+            differences.append("memberships.expected_mapping_missing")
+        else:
+            fields = ("account_id", "activation_date", "cancellation_date", "deactivation_date")
+            expected = sorted([{key: row[key] for key in fields} for row in expected_memberships],
+                              key=lambda row: row["account_id"])
+            actual = sorted([{key: row[key] for key in fields} for row in after.get("memberships", [])],
+                            key=lambda row: row["account_id"])
+            if "memberships" not in after or expected != actual:
+                differences.append("memberships")
+            if any(row["number"] is not None or row["notes_sha256"] != digest("")
+                   for row in after.get("memberships", [])):
+                differences.append("memberships.initial_metadata")
+        if (set(after.get("new_21_models", {})) != {"JobMessage", "SubscriptionSurcharge", "SubscriptionAbsence", "Invitee"}
+                or any(item["count"] for item in after.get("new_21_models", {}).values())):
+            differences.append("new_21_models")
+        if after.get("membership_settings") != {
+            "enable": True, "required_shares": 1, "cumulative_shares": False,
+            "required_on_signup": "if_no_sub", "fee": 0, "sync_shares": False,
+            "skip_if_optional": False,
+        }:
+            differences.append("membership_settings")
+    else:
+        for section in ("memberships", "membership_settings", "new_21_models"):
+            if section in before and before[section] != after.get(section):
+                differences.append(section)
     return differences

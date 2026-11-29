@@ -9,6 +9,7 @@ from django.urls import resolve, reverse
 from import_export.formats.base_formats import ODS, XLS, XLSX, YAML
 from juntagrico.mailer import EmailSender
 from juntagrico.forms import ShareOrderForm
+from juntagrico.config import Config
 from tablib import Dataset
 
 
@@ -30,11 +31,11 @@ class SignupTemplateTests(TestCase):
     def test_signup_keeps_solila_text_and_upstream_form(self):
         response = self.client.get(reverse("signup"))
 
-        self.assertContains(response, "Mitglied werden")
+        self.assertContains(response, "Neuanmeldung")
         self.assertContains(response, "Interessiert an der SoliLa?")
-        self.assertContains(response, "CHF 200")
         self.assertContains(response, "oder für einen Probemonat")
-        self.assertContains(response, settings.BYLAWS)
+        self.assertContains(response, Config.documents("account-signup")[0][1])
+        self.assertNotContains(response, 'name="membership"')
         self.assertContains(response, 'name="email"')
         self.assertContains(response, 'name="csrfmiddlewaretoken"')
 
@@ -43,10 +44,13 @@ class SignupTemplateTests(TestCase):
         html = self.render_page(
             "juntagrico/subscription/create/select_shares.html",
             form=ShareOrderForm(required=2),
+            required_shares={"for_membership": 1, "for_subscription": 2, "for_signup": 2},
         )
 
         self.assertRegex(html, r'name="of_member"[^>]*min="2"')
         self.assertIn("Für einen Probemonat ist die Einzahlung", html)
+        self.assertEqual(html.count("Für einen Probemonat ist die Einzahlung"), 1)
+        self.assertIn("CHF 200", html)
         self.assertIn("bootstrap-input-spinner.js", html)
         self.assertIn('name="csrfmiddlewaretoken"', html)
 
@@ -63,10 +67,10 @@ class WelcomeEmailTests(SimpleTestCase):
         body = render_to_string(
             "mails/member/member_welcome.txt",
             {
-                "member": SimpleNamespace(
+                "recipient": SimpleNamespace(
                     email="member@example.com", get_hash=lambda: "confirmation-token"
                 ),
-                "serverurl": "http://localhost:8000",
+                "server_url": "http://localhost:8000",
             },
         )
 
