@@ -84,7 +84,7 @@ in step 7. Its business data, all 713 job times, exact 228-membership mapping,
 and planned permission transfers match the pre-upgrade evidence. The other five
 local databases remain unchanged. Production and staging have not been upgraded
 to 2.1. A fresh restore of a 2.0 backup still needs its own approved migration.
-The full regression suite passes 114 tests on disposable SQLite and PostgreSQL 18.
+The full regression suite passes 119 tests on disposable SQLite and PostgreSQL 18.
 It covers the approved membership policy, invitations, historical membership data
 migration, and the before/after comparator as well as the earlier business checks.
 Focused implementation checks can be run on an isolated database:
@@ -193,6 +193,11 @@ membership-save check as a final safeguard. Once the old membership ended before
 today, rejoining creates a new pending request for staff activation. Upstream
 self-service withdrawal remains available if share synchronization is enabled.
 Workflow tests cover these paths and preserve historical membership records.
+
+Impersonation requires a superuser (`IMPERSONATE['REQUIRE_SUPERUSER']=True`).
+Staff status and member-management permissions alone do not grant this access.
+Regression tests cover the start/list/search endpoints, rejection of existing
+staff impersonation sessions, and superusers starting and stopping impersonation.
 
 The site's data migration preserves the two bulk-email permissions for existing
 users and groups with `can_send_mails`. Juntagrico 2.0.14 defines that transfer but

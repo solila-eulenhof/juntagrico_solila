@@ -156,6 +156,7 @@ STATIC_URL = '/static/'
 
 IMPERSONATE = {
     'REDIRECT_URL': '/my/profile',
+    'REQUIRE_SUPERUSER': True,
 }
 
 LOGIN_REDIRECT_URL = "/"
