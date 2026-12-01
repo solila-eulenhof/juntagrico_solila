@@ -1,3 +1,9 @@
+# Importat information
+
+**This project is archived and will not receive any more updates!**
+
+**The new address of the Solila Juntagrico project is [here](https://github.com/solila-moehlin/juntagrico_solila)**
+
 Juntagrico Heroku Template for cookiecutter
 ===========
 
